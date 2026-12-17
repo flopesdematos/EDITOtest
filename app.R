@@ -40,8 +40,8 @@ is_py_none <- function(x) {
 
 # Read Copernicus credentials from environment or EDITO Vault on the server
 load_cmems_credentials <- function() {
-  env_user <- Sys.getenv("COPERNICUSMARINE_SERVICE_USERNAME", unset = "")
-  env_pwd <- Sys.getenv("COPERNICUSMARINE_SERVICE_PASSWORD", unset = "")
+  env_user <- trimws(Sys.getenv("COPERNICUSMARINE_SERVICE_USERNAME", unset = ""))
+  env_pwd <- trimws(Sys.getenv("COPERNICUSMARINE_SERVICE_PASSWORD", unset = ""))
   
   if (nzchar(env_user) && nzchar(env_pwd)) {
     return(list(
@@ -53,20 +53,20 @@ load_cmems_credentials <- function() {
   }
   
   vault_url <- Sys.getenv("VAULT_ADDR", unset = "https://vault.dive.edito.eu")
-  vault_token <- Sys.getenv("VAULT_TOKEN", unset = Sys.getenv("EDITO_VAULT_TOKEN", unset = ""))
-  secret_path <- Sys.getenv("CMEMS_VAULT_SECRET_PATH", unset = "")
+  vault_token <- trimws(Sys.getenv("VAULT_TOKEN", unset = Sys.getenv("EDITO_VAULT_TOKEN", unset = "")))
+  secret_path <- trimws(Sys.getenv("CMEMS_VAULT_SECRET_PATH", unset = ""))
   
-  if (!nzchar(trimws(vault_token)) || !nzchar(trimws(secret_path)) || is_py_none(py_req)) {
+  if (!nzchar(vault_token) || !nzchar(secret_path) || is_py_none(py_req)) {
     return(list(
-      username = env_user,
-      password = env_pwd,
+      username = if (nzchar(env_user)) env_user else "",
+      password = if (nzchar(env_pwd)) env_pwd else "",
       source = "missing",
       detail = "Provide COPERNICUSMARINE_SERVICE_USERNAME/PASSWORD or VAULT_TOKEN + CMEMS_VAULT_SECRET_PATH in the container environment."
     ))
   }
   
   base_url <- sub("/+$", "", trimws(vault_url))
-  clean_path <- sub("^/+", "", trimws(secret_path))
+  clean_path <- sub("^/+", "", secret_path)
   
   candidate_urls <- unique(c(
     if (grepl("^data/", clean_path)) paste0(base_url, "/v1/secret-kv/", clean_path) else NULL,
@@ -83,7 +83,7 @@ load_cmems_credentials <- function() {
     res <- tryCatch({
       resp <- py_req$get(
         url,
-        headers = py_dict(c("X-Vault-Token"), c(trimws(vault_token))),
+        headers = py_dict(c("X-Vault-Token"), c(vault_token)),
         timeout = 10
       )
       if (as.integer(py_to_r(resp$status_code)) == 200L) {
@@ -102,19 +102,23 @@ load_cmems_credentials <- function() {
         list()
       }
       
-      u <- kv_data[["COPERNICUSMARINE_SERVICE_USERNAME"]] %||%
-        kv_data[["$COPERNICUSMARINE_SERVICE_USERNAME"]] %||%
-        kv_data[["username"]] %||%
-        kv_data[["$USERNAME"]] %||% ""
-      p <- kv_data[["COPERNICUSMARINE_SERVICE_PASSWORD"]] %||%
-        kv_data[["$COPERNICUSMARINE_SERVICE_PASSWORD"]] %||%
-        kv_data[["password"]] %||%
-        kv_data[["$PASSWORD"]] %||% ""
+      u <- trimws(as.character(
+        kv_data[["COPERNICUSMARINE_SERVICE_USERNAME"]] %||%
+          kv_data[["$COPERNICUSMARINE_SERVICE_USERNAME"]] %||%
+          kv_data[["username"]] %||%
+          kv_data[["$USERNAME"]] %||% ""
+      ))
+      p <- trimws(as.character(
+        kv_data[["COPERNICUSMARINE_SERVICE_PASSWORD"]] %||%
+          kv_data[["$COPERNICUSMARINE_SERVICE_PASSWORD"]] %||%
+          kv_data[["password"]] %||%
+          kv_data[["$PASSWORD"]] %||% ""
+      ))
       
-      if (nzchar(as.character(u)) && nzchar(as.character(p))) {
+      if (nzchar(u) && nzchar(p)) {
         return(list(
-          username = as.character(u),
-          password = as.character(p),
+          username = u,
+          password = p,
           source = "EDITO Vault",
           detail = paste("Loaded from", url)
         ))
@@ -142,12 +146,12 @@ ui <- fluidPage(
           "cmems_mod_ibi_phy-sal_my_0.027deg_P1D-m"
         )
       ),
-      helpText("Verify the exact daily IBI salinity dataset ID in Copernicus Marine if needed."),
+      helpText("Verify the exact daily IBI salinity dataset ID in Copernicus Marine if needed (e.g., cmems_mod_ibi_phy-sal_my_0.027deg_P1D-m or versioned ID)."),
       dateRangeInput(
         "date_range",
         "Daily Date Range",
-        start = Sys.Date() - 14,
-        end = Sys.Date() - 1
+        start = as.Date("2026-06-01"),
+        end = as.Date("2026-06-14")
       ),
       numericInput("lat_min", "Min Latitude (°N)", value = 36.0, min = 26, max = 56, step = 0.25),
       numericInput("lat_max", "Max Latitude (°N)", value = 45.0, min = 26, max = 56, step = 0.25),
@@ -195,6 +199,8 @@ server <- function(input, output, session) {
     validate(
       need(!is_py_none(cm), paste("copernicusmarine is not available:", py_init_error)),
       need(nzchar(trimws(input$dataset_id)), "Please enter a valid Copernicus Dataset ID."),
+      need(!is.na(input$date_range[1]) && !is.na(input$date_range[2]), "Please select valid start and end dates."),
+      need(input$date_range[1] <= input$date_range[2], "Start date must be on or before end date."),
       need(input$lat_min < input$lat_max, "Min Latitude must be less than Max Latitude."),
       need(input$lon_min < input$lon_max, "Min Longitude must be less than Max Longitude.")
     )
@@ -202,6 +208,8 @@ server <- function(input, output, session) {
     status_text("Connecting to Copernicus Marine...")
     
     creds <- load_cmems_credentials()
+    has_user <- nzchar(creds$username)
+    has_pwd <- nzchar(creds$password)
     
     ds <- tryCatch(
       cm$open_dataset(
@@ -213,8 +221,8 @@ server <- function(input, output, session) {
         maximum_latitude = as.numeric(input$lat_max),
         start_datetime = paste0(as.character(input$date_range[1]), "T00:00:00"),
         end_datetime = paste0(as.character(input$date_range[2]), "T23:59:59"),
-        username = if (nzchar(creds$username)) creds$username else NULL,
-        password = if (nzchar(creds$password)) creds$password else NULL
+        username = if (has_user) creds$username else NULL,
+        password = if (has_pwd) creds$password else NULL
       ),
       error = function(e) {
         msg <- paste("Data load error:", conditionMessage(e))
@@ -226,7 +234,11 @@ server <- function(input, output, session) {
     validate(
       need(
         !is_py_none(ds),
-        "open_dataset() returned None. Check Copernicus credentials, dataset ID, and date range."
+        paste0(
+          "open_dataset() returned None for dataset '", trimws(input$dataset_id),
+          "' and dates ", as.character(input$date_range[1]), " to ", as.character(input$date_range[2]),
+          ". Check Copernicus credentials (source: ", creds$source, "), dataset ID, and date range."
+        )
       )
     )
     
@@ -253,7 +265,15 @@ server <- function(input, output, session) {
     
     validate(need(n_time > 0L, "No daily time steps returned for the selected date range."))
     
-    status_text(paste("Loaded", n_time, "daily time steps for variable 'so' via", creds$source))
+    time_vals <- tryCatch(py_to_r(da$coords[["time"]]$values), error = function(e) NULL)
+    time_info <- if (!is.null(time_vals) && length(time_vals) > 0) {
+      t_range <- range(as.Date(as.character(time_vals)), na.rm = TRUE)
+      paste0(" (", t_range[1], " to ", t_range[2], ")")
+    } else {
+      ""
+    }
+    
+    status_text(paste0("Loaded ", n_time, " daily time steps", time_info, " for variable 'so' via ", creds$source))
     da
   })
   
