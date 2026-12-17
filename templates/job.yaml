@@ -1,0 +1,5 @@
+envFrom:
+  {{- if .Values.copernicusMarine.enabled }}
+  - secretRef:
+      name: {{ include "library-chart.secretNameCopernicusMarine" . }}
+  {{- end }}
