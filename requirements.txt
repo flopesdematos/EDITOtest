@@ -1,0 +1,5 @@
+shiny
+bslib
+ggplot2
+maps
+reticulate
